@@ -1,13 +1,13 @@
 {
-  "last_sent_friday": "2026-11-13",
-  "last_sent_nav_date": "2026-11-13",
-  "last_sent_nav_value": 1.069268,
-  "last_sent_base_date": "2026-11-12",
-  "last_sent_change_pct": -0.020570590787356843,
-  "last_sent_friday_profit": -18.66444139999041,
+  "last_sent_friday": "2026-11-20",
+  "last_sent_nav_date": "2026-11-20",
+  "last_sent_nav_value": 1.070379,
+  "last_sent_base_date": "2026-11-19",
+  "last_sent_change_pct": 0.02420289313348122,
+  "last_sent_friday_profit": 21.97313783000078,
   "last_sent_shares": 84838.37,
   "last_sent_current_nav": 1.068775,
-  "last_sent_at": "2026-11-15 00:13:47+08:00",
+  "last_sent_at": "2026-11-21 15:50:19+08:00",
   "history": [
     {
       "friday": "2026-11-06",
@@ -26,6 +26,15 @@
       "change_pct": -0.020570590787356843,
       "friday_profit": -18.66444139999041,
       "sent_at": "2026-11-15 00:13:47+08:00"
+    },
+    {
+      "friday": "2026-11-20",
+      "nav_date": "2026-11-20",
+      "base_date": "2026-11-19",
+      "nav_value": 1.070379,
+      "change_pct": 0.02420289313348122,
+      "friday_profit": 21.97313783000078,
+      "sent_at": "2026-11-21 15:50:19+08:00"
     }
   ]
 }
