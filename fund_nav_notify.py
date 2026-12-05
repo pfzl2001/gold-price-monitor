@@ -546,7 +546,7 @@ def build_email_html(report: FridayReport, source_name: str, position: Position)
 
   <tr><td style="background:linear-gradient(135deg,#1e293b,#334155);padding:30px 40px;text-align:center;">
     <p style="margin:0;font-size:13px;color:#94a3b8;letter-spacing:1px;">WEEKLY NAV REPORT</p>
-    <h1 style="margin:8px 0 0;color:#ffffff;font-size:22px;font-weight:700;">📈 每周五基金净值播报</h1>
+    <h1 style="margin:8px 0 0;color:#ffffff;font-size:22px;font-weight:700;">{_trend_icon(report.change_pct)} 每周五基金净值播报</h1>
     <p style="margin:10px 0 0;color:#cbd5e1;font-size:14px;">{safe_name}</p>
     <p style="margin:4px 0 0;color:#94a3b8;font-size:12px;">产品代码 {FUND_CODE} · 归属周 {report.target_friday.isoformat()}（周{weekday_cn}）· 周六查询（T+1 披露）</p>
   </td></tr>
@@ -627,13 +627,29 @@ def build_email_html(report: FridayReport, source_name: str, position: Position)
 </html>""".strip()
 
 
+def _trend_icon(value: Optional[float]) -> str:
+    """按涨跌方向返回图标（主题 + 正文标题共用）：涨 📈 / 跌 📉 / 持平 ➖ / 无数据 📊"""
+    if value is None:
+        return "📊"
+    if value > 0:
+        return "📈"
+    if value < 0:
+        return "📉"
+    return "➖"
+
+
 def build_subject(report: FridayReport, position: Position) -> str:
     _, arrow = _color_and_arrow(report.change_pct)
+    icon = _trend_icon(report.change_pct)
     profit_part = ""
     if position.has_shares and position.friday_profit is not None:
-        profit_part = f" | 周五收益 {position.friday_profit:+,.2f} 元"
+        _, p_arrow = _color_and_arrow(position.friday_profit)
+        profit_part = (
+            f" | {_trend_icon(position.friday_profit)} 周五收益 "
+            f"{p_arrow} {position.friday_profit:+,.2f} 元"
+        )
     return (
-        f"📈 周五净值播报 {report.target_friday.isoformat()} | "
+        f"{icon} 周五净值播报 {report.target_friday.isoformat()} | "
         f"{FUND_CODE} 净值 {_fmt_value(report.nav_value)} {arrow} {_fmt_pct(report.change_pct)}"
         f"{profit_part}"
     )
