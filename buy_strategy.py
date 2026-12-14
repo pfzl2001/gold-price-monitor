@@ -16,6 +16,7 @@ from enum import Enum
 from zoneinfo import ZoneInfo
 
 import smtplib
+import time
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.header import Header
@@ -74,17 +75,36 @@ def send_resend_email(
     
     # 支持逗号分隔的多个收件人
     recipients = [addr.strip() for addr in receiver_email.split(",") if addr.strip()]
-    
-    # 3. 发送邮件
-    try:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port) as server:
-            server.login(smtp_user, smtp_pass)
-            server.sendmail(sender_email, recipients, msg.as_string())
-        print(f"[alert] 📧 Resend 邮件已发送到: {', '.join(recipients)}")
-        return True
-    except Exception as e:
-        print(f"[error] Resend 邮件发送失败: {e}")
-        return False
+
+    # 3. 发送邮件（仅对连接类临时故障重试；认证失败重试无意义，直接给出可操作提示）
+    last_err: Optional[Exception] = None
+    for attempt in range(1, 4):
+        try:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as server:
+                server.login(smtp_user, smtp_pass)
+                server.sendmail(sender_email, recipients, msg.as_string())
+            print(f"[alert] 📧 Resend 邮件已发送到: {', '.join(recipients)}")
+            return True
+        except smtplib.SMTPAuthenticationError as e:
+            # 535 Authentication credentials invalid：SMTP_PASS 不是有效的 Resend API Key
+            print(
+                f"[error] Resend 认证失败（SMTP {e.smtp_code} {e.smtp_error!r}）："
+                "SMTP_PASS 不是有效的 Resend API Key。"
+                "请到 https://resend.com/api-keys 重新生成 Key，并更新 GitHub Secret / 环境变量 SMTP_PASS。"
+            )
+            return False
+        except (smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError, TimeoutError, OSError) as e:
+            last_err = e
+            if attempt < 3:
+                print(f"[warn] 邮件发送第 {attempt} 次失败（{e}），{attempt * 3} 秒后重试…")
+                time.sleep(attempt * 3)
+                continue
+        except Exception as e:  # noqa: BLE001
+            print(f"[error] Resend 邮件发送失败: {e}")
+            return False
+
+    print(f"[error] Resend 邮件发送失败（已重试 3 次）: {last_err}")
+    return False
 
 LOG_FILE_PATH = Path(__file__).with_name("monitor.log")
 STRATEGY_CONFIG_PATH = Path(__file__).with_name("strategy_config.json")
