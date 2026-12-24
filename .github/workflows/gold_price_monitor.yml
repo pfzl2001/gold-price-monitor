@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
       # 开关来自 monitor.py 的 ENABLE_GOLD_MONITOR；为 False 时跳过全部金价步骤。
       - name: Read gold monitor switch
         id: gold_switch
@@ -58,10 +61,15 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
-          EMAIL_SUBJECT: "🔔 金价买入提醒"
-          NOTIFY_COOLDOWN_HOURS: "2"    # 两次通知之间最少间隔（小时）
-          NOTIFY_DROP_PCT: "0.5"        # 价格需比上次通知价低多少%才再次通知
-        run: python buy_strategy.py > buy_strategy.log 2>&1 || true
+          # 可选 Secrets：持仓买入价与心理目标价（不填则回退到 buy_strategy.py 头部常量）
+          GOLD_COST: ${{ secrets.GOLD_COST }}
+          TARGET_PRICE: ${{ secrets.TARGET_PRICE }}
+          NOTIFY_COOLDOWN_HOURS: "4"    # 同类提醒冷却时间（小时）
+          NOTIFY_DROP_PCT: "0.5"        # 价格至少继续变化多少%才再提醒
+          NOTIFY_DAILY_MAX: "3"         # 每日最多提醒次数
+        run: |
+          set -o pipefail
+          python buy_strategy.py | tee buy_strategy.log
 
       - name: Show latest price query
         if: steps.gold_switch.outputs.enabled == 'true'
