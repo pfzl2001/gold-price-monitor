@@ -19,7 +19,7 @@ DEFAULT_TZ = "Asia/Shanghai"
 # ================= 金价监控总开关（唯一控制点） =================
 # True  = 采集金价 / 写日志 / 策略分析 / 邮件提醒
 # False = 全部跳过。buy_strategy.py 与工作流均读取本开关，改这一处即可。
-ENABLE_GOLD_MONITOR = False
+ENABLE_GOLD_MONITOR = True
 # ==============================================================
 
 DEFAULT_HEADERS: Dict[str, str] = {
