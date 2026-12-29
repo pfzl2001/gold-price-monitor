@@ -5,3 +5,4 @@
 {"timestamp": "2026-12-25 15:13:13+08:00", "goldCode": "CZB-JCJ", "name": "浙商银行积存金", "lastPrice": 781.75, "raise": -0.84, "raisePercent": -0.0010734, "tradeDateTime": "2026-12-25 15:13:11"}
 {"timestamp": "2026-12-25 23:21:11+08:00", "goldCode": "CZB-JCJ", "name": "浙商银行积存金", "lastPrice": 782.69, "raise": 0.1, "raisePercent": 0.0001278, "tradeDateTime": "2026-12-25 23:21:10"}
 {"timestamp": "2026-12-29 02:19:47+08:00", "goldCode": "CZB-JCJ", "name": "浙商银行积存金", "lastPrice": 773.27, "raise": -1.01, "raisePercent": -0.0013044, "tradeDateTime": "2026-12-29 02:19:45"}
+{"timestamp": "2026-12-29 15:48:45+08:00", "goldCode": "CZB-JCJ", "name": "浙商银行积存金", "lastPrice": 777.82, "raise": 3.54, "raisePercent": 0.004572, "tradeDateTime": "2026-12-29 15:48:44"}
