@@ -70,7 +70,10 @@ def send_resend_email(
     保持签名稳定，供 buy_strategy.py 与 fund_nav_notify.py 共同复用。
     """
     smtp_host = os.getenv("SMTP_HOST", "smtp.resend.com").strip()
-    smtp_port = int(os.getenv("SMTP_PORT", "465").strip() or "465")
+    try:
+        smtp_port = int(os.getenv("SMTP_PORT", "465").strip() or "465")
+    except ValueError:
+        smtp_port = 465
     smtp_user = os.getenv("SMTP_USER", "resend").strip()
     smtp_pass = os.getenv("SMTP_PASS", "").strip()
     sender_email = os.getenv("SENDER_EMAIL", "").strip()
@@ -91,9 +94,15 @@ def send_resend_email(
     last_err: Optional[Exception] = None
     for attempt in range(1, 4):
         try:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as server:
-                server.login(smtp_user, smtp_pass)
-                server.sendmail(sender_email, recipients, msg.as_string())
+            if smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as server:
+                    server.login(smtp_user, smtp_pass)
+                    server.sendmail(sender_email, recipients, msg.as_string())
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as server:
+                    server.starttls()
+                    server.login(smtp_user, smtp_pass)
+                    server.sendmail(sender_email, recipients, msg.as_string())
             print(f"[alert] 📧 邮件已发送到: {', '.join(recipients)}")
             return True
         except smtplib.SMTPAuthenticationError as e:
@@ -241,11 +250,20 @@ class BuyStrategyConfig:
             config.target_price = float(TARGET_PRICE)
 
         if os.getenv("NOTIFY_COOLDOWN_HOURS", "").strip():
-            config.cooldown_hours = float(os.getenv("NOTIFY_COOLDOWN_HOURS").strip())
+            try:
+                config.cooldown_hours = float(os.getenv("NOTIFY_COOLDOWN_HOURS").strip())
+            except ValueError:
+                print("[warn] NOTIFY_COOLDOWN_HOURS 无效，保留默认值")
         if os.getenv("NOTIFY_DROP_PCT", "").strip():
-            config.step_pct = float(os.getenv("NOTIFY_DROP_PCT").strip())
+            try:
+                config.step_pct = float(os.getenv("NOTIFY_DROP_PCT").strip())
+            except ValueError:
+                print("[warn] NOTIFY_DROP_PCT 无效，保留默认值")
         if os.getenv("NOTIFY_DAILY_MAX", "").strip():
-            config.daily_max = int(os.getenv("NOTIFY_DAILY_MAX").strip())
+            try:
+                config.daily_max = int(os.getenv("NOTIFY_DAILY_MAX").strip())
+            except ValueError:
+                print("[warn] NOTIFY_DAILY_MAX 无效，保留默认值")
         return config
 
     def save(self, path: Optional[Path] = None) -> None:
@@ -426,7 +444,7 @@ def check_intraday_stabilization(
     # 2) 最近连续两笔不创新低且最新一笔回升
     not_new_low = current > low and current >= prev
     stabilized = (rebound_pct >= 0.12 and current >= prev) or (
-        len(prices) >= 3 and current > prev and prev >= min(prices) and not_new_low
+        len(prices) >= 3 and current > prev and prev > low and not_new_low
     )
 
     if stabilized:
@@ -716,7 +734,7 @@ class BuyStrategyAnalyzer:
         }
 
     # -------------------- 持仓模式：推荐卖出点与补仓点 --------------------
-    def _evaluate_holding_mode(self, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    def _evaluate_holding_mode(self, ctx: Dict[str, Any], *, persist_state: bool = True) -> Dict[str, Any]:
         cost = float(self.config.actual_cost)
         price = ctx["price"]
         raise_pct = ctx["raise_pct"]
@@ -742,7 +760,8 @@ class BuyStrategyAnalyzer:
             holding["peak_price"] = peak_price
 
         state["holding_tracker"] = holding
-        self._save_notify_state(state)
+        if persist_state:
+            self._save_notify_state(state)
 
         peak_gain_pct = (peak_price - cost) / cost * 100.0
         drawdown_from_peak_pct = (peak_price - price) / peak_price * 100.0 if peak_price > 0 else 0.0
@@ -835,7 +854,7 @@ class BuyStrategyAnalyzer:
             "reason": reason,
         }
 
-    def analyze(self) -> Dict[str, Any]:
+    def analyze(self, *, persist_state: bool = True) -> Dict[str, Any]:
         """执行完整分析（根据是否配置 GOLD_COST 自动进入空仓或持仓模式）。"""
         self.load_data()
         if not self.current:
@@ -847,13 +866,14 @@ class BuyStrategyAnalyzer:
 
         ctx = self._compute_market_context()
         if self.config.actual_cost is not None and self.config.actual_cost > 0:
-            decision = self._evaluate_holding_mode(ctx)
+            decision = self._evaluate_holding_mode(ctx, persist_state=persist_state)
         else:
-            # 若已清仓（GOLD_COST=None），清理旧的持仓追踪状态
-            state = self._load_notify_state()
-            if "holding_tracker" in state:
-                state.pop("holding_tracker", None)
-                self._save_notify_state(state)
+            # 若已清仓（GOLD_COST=None），清理旧的持仓追踪状态（dry-run 不落盘）
+            if persist_state:
+                state = self._load_notify_state()
+                if "holding_tracker" in state:
+                    state.pop("holding_tracker", None)
+                    self._save_notify_state(state)
             decision = self._evaluate_empty_mode(ctx)
 
         return {
@@ -865,8 +885,8 @@ class BuyStrategyAnalyzer:
             **decision,
         }
 
-    def print_report(self) -> Dict[str, Any]:
-        result = self.analyze()
+    def print_report(self, *, persist_state: bool = True) -> Dict[str, Any]:
+        result = self.analyze(persist_state=persist_state)
         print("\n" + "=" * 60)
         print("📊 金价决策分析报告")
         print("=" * 60)
@@ -1189,7 +1209,7 @@ def main() -> int:
         print(f"[info] 配置已保存到: {STRATEGY_CONFIG_PATH}")
 
     analyzer = BuyStrategyAnalyzer(config)
-    result = analyzer.print_report()
+    result = analyzer.print_report(persist_state=not args.dry_run)
     if result.get("current_price") is None:
         return 1
 

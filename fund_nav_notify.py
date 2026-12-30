@@ -53,6 +53,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 # 复用项目内同一套邮件发送路径：相同的 Resend SMTP 配置、相同的环境变量 / Secrets
 # （send_resend_email 定义于 buy_strategy.py，__main__ 守卫保证导入时不会执行金价分析）
@@ -140,6 +142,18 @@ def _build_session() -> requests.Session:
     session = requests.Session()
     # 与 monitor.py 保持一致：默认忽略环境代理，避免本机 / CI 代理干扰
     session.trust_env = os.getenv("TRUST_ENV", "").strip().lower() in {"1", "true", "yes"}
+    retry = Retry(
+        total=2,
+        connect=2,
+        read=2,
+        backoff_factor=0.8,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=("GET",),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
     session.headers.update({
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -267,16 +281,16 @@ def fetch_nav_map(
     min_date: Optional[date] = None,
 ) -> Tuple[Dict[date, float], str]:
     """获取净值映射，主接口失败时自动降级到近 1 月走势接口"""
-    session = _build_session()
     errors: List[str] = []
-    for label, fetcher in (
-        ("JSON 净值列表接口", _fetch_from_list_api),
-        ("JSON 近1月走势接口", _fetch_from_range_api),
-    ):
-        try:
-            return fetcher(session, timeout, min_date=min_date), label
-        except Exception as exc:  # noqa: BLE001 - 需降级到备用源
-            errors.append(f"{label}: {exc}")
+    with _build_session() as session:
+        for label, fetcher in (
+            ("JSON 净值列表接口", _fetch_from_list_api),
+            ("JSON 近1月走势接口", _fetch_from_range_api),
+        ):
+            try:
+                return fetcher(session, timeout, min_date=min_date), label
+            except Exception as exc:  # noqa: BLE001 - 需降级到备用源
+                errors.append(f"{label}: {exc}")
     raise RuntimeError("净值数据获取失败 → " + " | ".join(errors))
 
 
@@ -349,10 +363,16 @@ def build_report(points: List[NavPoint], target_friday: date) -> FridayReport:
     else:
         base_date = dates[idx - 1]
         report.base_is_thursday = False
-        fallback_note = (
-            f"周四 {thursday.isoformat()} 无净值公布，对比基准顺延至最近净值日 "
-            f"{base_date.isoformat()}。"
-        )
+        if nav_date == thursday:
+            fallback_note = (
+                f"因周五休市已改用周四 {nav_date.isoformat()} 净值，"
+                f"对比基准顺延至上一净值日 {base_date.isoformat()}。"
+            )
+        else:
+            fallback_note = (
+                f"周四 {thursday.isoformat()} 无净值公布，对比基准顺延至最近净值日 "
+                f"{base_date.isoformat()}。"
+            )
         report.note = (report.note + " " + fallback_note).strip()
     base_value = nav_map[base_date]
 
@@ -706,18 +726,23 @@ def save_state(state: Dict) -> None:
 
 def record_sent(state: Dict, report: FridayReport, position: Position) -> None:
     now = datetime.now(BEIJING_TZ).isoformat(sep=" ", timespec="seconds")
-    state["last_sent_friday"] = report.target_friday.isoformat()
-    state["last_sent_nav_date"] = report.nav_date.isoformat() if report.nav_date else None
-    state["last_sent_nav_value"] = report.nav_value
-    state["last_sent_base_date"] = report.base_date.isoformat() if report.base_date else None
-    state["last_sent_change_pct"] = report.change_pct
-    state["last_sent_friday_profit"] = position.friday_profit
-    state["last_sent_shares"] = position.shares
-    state["last_sent_current_nav"] = position.current_nav
-    state["last_sent_at"] = now
-    history = state.get("history") or []
+    friday_iso = report.target_friday.isoformat()
+    existing_last = str(state.get("last_sent_friday") or "")
+    # 历史补发（--date 早于已记录最新周五）不回退 last_sent_* 指针
+    if not existing_last or friday_iso >= existing_last:
+        state["last_sent_friday"] = friday_iso
+        state["last_sent_nav_date"] = report.nav_date.isoformat() if report.nav_date else None
+        state["last_sent_nav_value"] = report.nav_value
+        state["last_sent_base_date"] = report.base_date.isoformat() if report.base_date else None
+        state["last_sent_change_pct"] = report.change_pct
+        state["last_sent_friday_profit"] = position.friday_profit
+        state["last_sent_shares"] = position.shares
+        state["last_sent_current_nav"] = position.current_nav
+        state["last_sent_at"] = now
+
+    history = [h for h in (state.get("history") or []) if h.get("friday") != friday_iso]
     history.append({
-        "friday": report.target_friday.isoformat(),
+        "friday": friday_iso,
         "nav_date": report.nav_date.isoformat() if report.nav_date else None,
         "base_date": report.base_date.isoformat() if report.base_date else None,
         "nav_value": report.nav_value,
@@ -725,6 +750,7 @@ def record_sent(state: Dict, report: FridayReport, position: Position) -> None:
         "friday_profit": position.friday_profit,
         "sent_at": now,
     })
+    history.sort(key=lambda h: str(h.get("friday") or ""))
     state["history"] = history[-20:]
     save_state(state)
 
@@ -771,6 +797,9 @@ def main() -> int:
         return 0
 
     shares, current_nav = resolve_position(args.shares, args.nav)
+    if shares < 0 or current_nav < 0:
+        print(f"[error] 持仓参数不能为负数：shares={shares}, current_nav={current_nav}")
+        return 1
     position = compute_position(report, shares, current_nav)
 
     print(f"[info] 状态 {report.status}；净值日 {report.nav_date} = {report.nav_value:.6f}；"

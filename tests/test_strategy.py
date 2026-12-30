@@ -172,6 +172,82 @@ class StrategyTests(unittest.TestCase):
         import fund_nav_notify
         self.assertTrue(callable(fund_nav_notify.send_resend_email))
 
+    def test_dry_run_does_not_persist_holding_tracker(self) -> None:
+        cfg = BuyStrategyConfig(actual_cost=800.0)
+        analyzer = BuyStrategyAnalyzer(cfg)
+        t1 = datetime(2026, 12, 24, 10, 0, tzinfo=TZ)
+        with buy_strategy.LOG_FILE_PATH.open("w", encoding="utf-8") as f:
+            f.write(f'{{"timestamp": "{t1.isoformat(sep=" ", timespec="seconds")}", "lastPrice": 845.0, "raisePercent": 0.01}}\n')
+        with patch("buy_strategy._now_in_timezone", return_value=t1):
+            res = analyzer.analyze(persist_state=False)
+        self.assertEqual(res["peak_price"], 845.0)
+        self.assertFalse(buy_strategy.NOTIFY_STATE_PATH.exists())
+
+    def test_monitor_rejects_invalid_price_and_bad_trade_dt(self) -> None:
+        from unittest.mock import MagicMock
+        import monitor
+
+        bad_resp = MagicMock()
+        bad_resp.json.return_value = {
+            "resultData": {"data": {"name": "金", "lastPrice": 0, "raise": 0, "raisePercent": 0}}
+        }
+        bad_sess = MagicMock()
+        bad_sess.get.return_value = bad_resp
+        with self.assertRaises(ValueError):
+            monitor.fetch_gold_price(session=bad_sess)
+
+        ok_resp = MagicMock()
+        ok_resp.json.return_value = {
+            "resultData": {
+                "data": {
+                    "name": "金",
+                    "lastPrice": 780.5,
+                    "raise": -1.2,
+                    "raisePercent": -0.0015,
+                    "tradeDateTime": {"year": 2026, "monthValue": None},
+                }
+            }
+        }
+        ok_sess = MagicMock()
+        ok_sess.get.return_value = ok_resp
+        parsed = monitor.fetch_gold_price(session=ok_sess)
+        self.assertEqual(parsed.last_price, 780.5)
+        self.assertIn("year", parsed.trade_datetime)
+
+    def test_fund_nav_friday_holiday_note_and_backfill_state(self) -> None:
+        from datetime import date
+        import fund_nav_notify
+
+        pts = [
+            fund_nav_notify.NavPoint(date(2026, 12, 23), 1.0700),
+            fund_nav_notify.NavPoint(date(2026, 12, 24), 1.0710),
+            fund_nav_notify.NavPoint(date(2026, 12, 28), 1.0720),
+        ]
+        rep = fund_nav_notify.build_report(pts, date(2026, 12, 25))
+        self.assertEqual(rep.status, "SUBSTITUTE")
+        self.assertEqual(rep.nav_date, date(2026, 12, 24))
+        self.assertEqual(rep.base_date, date(2026, 12, 23))
+        self.assertIn("因周五休市已改用周四", rep.note)
+
+        orig_state = fund_nav_notify.STATE_PATH
+        try:
+            fund_nav_notify.STATE_PATH = self.tmp_dir / "fund_nav_state.json"
+            state = {"last_sent_friday": "2026-12-25", "history": [{"friday": "2026-12-25"}]}
+            pos = fund_nav_notify.compute_position(rep, 1000.0, 1.07)
+            old_rep = fund_nav_notify.FridayReport(
+                target_friday=date(2026, 12, 18),
+                status="OK",
+                nav_date=date(2026, 12, 18),
+                nav_value=1.069,
+                base_date=date(2026, 12, 17),
+                change_pct=0.01,
+            )
+            fund_nav_notify.record_sent(state, old_rep, pos)
+            self.assertEqual(state["last_sent_friday"], "2026-12-25")
+            self.assertEqual([h["friday"] for h in state["history"]], ["2026-12-18", "2026-12-25"])
+        finally:
+            fund_nav_notify.STATE_PATH = orig_state
+
 
 if __name__ == "__main__":
     unittest.main()

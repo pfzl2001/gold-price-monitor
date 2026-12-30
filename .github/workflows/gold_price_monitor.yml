@@ -92,10 +92,15 @@ jobs:
           fi
           git diff --staged --quiet || git commit -m "📊 Update gold price log [skip ci]"
           for i in 1 2 3 4 5; do
-            git pull --rebase --autostash || true
+            if ! git pull --rebase --autostash; then
+              git rebase --abort || true
+              sleep $((i * 2))
+              continue
+            fi
             if git push; then
               exit 0
             fi
             sleep $((i * 2))
           done
           echo "Push failed after retries"
+          exit 1

@@ -4,6 +4,7 @@ import json
 import os
 from dataclasses import dataclass
 from datetime import datetime
+import math
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -90,53 +91,64 @@ def fetch_gold_price(
     session: Optional[requests.Session] = None,
     timeout_seconds: int = 15,
 ) -> GoldPriceResult:
-    sess = session or _build_session()
-
-    response = sess.get(
-        GOLD_PRICE_URL,
-        params={"goldCode": gold_code},
-        proxies={"http": None, "https": None},
-        timeout=timeout_seconds,
-    )
-    response.raise_for_status()
-
-    payload = response.json()
-
-    result_data = payload.get("resultData")
-    if not isinstance(result_data, dict):
-        raise ValueError(f"Unexpected payload (missing resultData): {payload}")
-
-    data = result_data.get("data")
-    if not isinstance(data, dict):
-        raise ValueError(
-            f"Unexpected payload (missing resultData.data): {payload}")
-
-    name = str(data.get("name") or "")
-    last_price = float(data.get("lastPrice"))
-    raise_value = float(data.get("raise"))
-    raise_percent = float(data.get("raisePercent"))
-
-    trade_dt = data.get("tradeDateTime")
-    if isinstance(trade_dt, dict):
-        # Keep the human timestamp stable for logs/emails.
-        trade_datetime = (
-            f"{trade_dt.get('year')}-{trade_dt.get('monthValue'):02d}-{trade_dt.get('dayOfMonth'):02d} "
-            f"{trade_dt.get('hour'):02d}:{trade_dt.get('minute'):02d}:{trade_dt.get('second'):02d}"
+    def _do_fetch(sess: requests.Session) -> GoldPriceResult:
+        response = sess.get(
+            GOLD_PRICE_URL,
+            params={"goldCode": gold_code},
+            proxies={"http": None, "https": None},
+            timeout=timeout_seconds,
         )
-    else:
-        trade_datetime = str(trade_dt or "")
+        response.raise_for_status()
 
-    unique_code = str(data.get("uniqueCode") or gold_code)
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError(f"Unexpected payload (not a dict): {payload!r}")
 
-    return GoldPriceResult(
-        gold_code=unique_code,
-        name=name,
-        last_price=last_price,
-        raise_value=raise_value,
-        raise_percent=raise_percent,
-        trade_datetime=trade_datetime,
-        raw=payload,
-    )
+        result_data = payload.get("resultData")
+        if not isinstance(result_data, dict):
+            raise ValueError(f"Unexpected payload (missing resultData): {payload}")
+
+        data = result_data.get("data")
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"Unexpected payload (missing resultData.data): {payload}")
+
+        name = str(data.get("name") or "")
+        last_price = float(data.get("lastPrice"))
+        if not math.isfinite(last_price) or last_price <= 0:
+            raise ValueError(f"Invalid lastPrice={last_price!r} in payload: {payload}")
+        raise_value = float(data.get("raise"))
+        raise_percent = float(data.get("raisePercent"))
+        if not (math.isfinite(raise_value) and math.isfinite(raise_percent)):
+            raise ValueError(f"Non-finite raise fields in payload: {payload}")
+
+        trade_dt = data.get("tradeDateTime")
+        required_dt_keys = ("year", "monthValue", "dayOfMonth", "hour", "minute", "second")
+        if isinstance(trade_dt, dict) and all(isinstance(trade_dt.get(k), int) for k in required_dt_keys):
+            # Keep the human timestamp stable for logs/emails.
+            trade_datetime = (
+                f"{trade_dt['year']}-{trade_dt['monthValue']:02d}-{trade_dt['dayOfMonth']:02d} "
+                f"{trade_dt['hour']:02d}:{trade_dt['minute']:02d}:{trade_dt['second']:02d}"
+            )
+        else:
+            trade_datetime = str(trade_dt or "")
+
+        unique_code = str(data.get("uniqueCode") or gold_code)
+
+        return GoldPriceResult(
+            gold_code=unique_code,
+            name=name,
+            last_price=last_price,
+            raise_value=raise_value,
+            raise_percent=raise_percent,
+            trade_datetime=trade_datetime,
+            raw=payload,
+        )
+
+    if session is not None:
+        return _do_fetch(session)
+    with _build_session() as sess:
+        return _do_fetch(sess)
 
 
 def _append_log_line(text: str) -> None:
