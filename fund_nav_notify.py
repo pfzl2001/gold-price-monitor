@@ -27,9 +27,9 @@
 
 优先级：命令行 --nav / --shares > 环境变量或 GitHub Secrets > 配置区常量。
 
-数据源：徽银理财官网公开净值接口（与 lccs_display.php?id=17222 页面同源）
-主接口：lccs_income.php?fundCode=...&dateType=all   （JSON，全量历史）
-备接口：lccs_income_list.php?id=...&page=N          （HTML 表格，主接口异常时降级）
+数据源：徽银理财官网新版公开净值接口（2026-12 改版后，与 lccs/cpjz/?cpcode=PNHY230387A 页面同源）
+主接口：/eportalapply/portlet/product/prodYield/list?prodCd=...&current=N&size=100   （JSON，分页全量历史）
+备接口：/eportalapply/portlet/product/prodYield/range?prodCd=...&type=1m             （JSON，近 1 个月完整日净值；勿用 all/3m，会被抽样到 30 点）
 
 用法
 ----
@@ -46,7 +46,6 @@ import argparse
 import html as html_lib
 import json
 import os
-import re
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -60,12 +59,15 @@ import requests
 from buy_strategy import send_resend_email
 
 # ================= 配置区 =================
-PRODUCT_ID = "17222"
 FUND_CODE = "PNHY230387A"
+CUST_TYPE = "03"
 PRODUCT_NAME = '徽银理财“安盈”稳健最低持有30天理财产品'
-DISPLAY_URL = f"https://www.hsbankwm.com/lccs_display.php?id={PRODUCT_ID}"
-HISTORY_URL = f"https://www.hsbankwm.com/lccs_income_list.php?id={PRODUCT_ID}"
-JSON_API = "https://www.hsbankwm.com/lccs_income.php"
+DISPLAY_URL = f"https://www.hsbankwm.com/hsbankwm/lccs/cpjz/?cpcode={FUND_CODE}&custType={CUST_TYPE}"
+HISTORY_URL = f"https://www.hsbankwm.com/hsbankwm/lccs/gdcpjz/?cpcode={FUND_CODE}"
+NAV_LIST_API = "https://www.hsbankwm.com/eportalapply/portlet/product/prodYield/list"
+NAV_RANGE_API = "https://www.hsbankwm.com/eportalapply/portlet/product/prodYield/range"
+NAV_PAGE_SIZE = 100
+NAV_MAX_PAGES = 20
 
 # 固定 UTC+8：不依赖 Windows 系统 tzdata，本地与 Actions 均可直接运行
 BEIJING_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
@@ -171,23 +173,17 @@ def _get(session: requests.Session, url: str, *, params=None, timeout: int):
         return session.get(url, params=params, timeout=timeout, verify=False)
 
 
-def _fetch_from_json(session: requests.Session, timeout: int) -> Dict[date, float]:
-    """主数据源：官网图表使用的全量净值 JSON 接口"""
-    resp = _get(
-        session,
-        JSON_API,
-        params={"fundCode": FUND_CODE, "dateType": "all"},
-        timeout=timeout,
-    )
-    resp.raise_for_status()
-    # 接口响应带 UTF-8 BOM，必须用 utf-8-sig 解码
-    payload = json.loads(resp.content.decode("utf-8-sig"))
-    if str(payload.get("code")) != "1":
-        raise ValueError(f"接口返回异常 code={payload.get('code')}")
-    rows = payload.get("data") or []
-    out: Dict[date, float] = {}
+def _parse_nav_records(rows: List[dict], out: Dict[date, float]) -> Optional[date]:
+    """解析新版净值接口记录（驼峰字段，兼容下划线），返回本批最早日期"""
+    oldest: Optional[date] = None
     for item in rows:
-        day_raw, val_raw = item.get("gzrq"), item.get("jjsy")
+        day_raw = item.get("valDt") or item.get("val_dt")
+        val_raw = (
+            item.get("orgnlUnitNav")
+            or item.get("orgnl_unit_nav")
+            or item.get("unitNav")
+            or item.get("accmNav")
+        )
         if not day_raw or val_raw in (None, "", "--"):
             continue
         try:
@@ -197,54 +193,88 @@ def _fetch_from_json(session: requests.Session, timeout: int) -> Dict[date, floa
             continue
         if value <= 0:
             continue
-        # 接口数据倒序且存在重复日期（如 2026-10-30 出现两次），保留首次出现的值
         out.setdefault(day, value)
-    if not out:
-        raise ValueError("JSON 接口未返回有效净值")
-    return out
+        if oldest is None or day < oldest:
+            oldest = day
+    return oldest
 
 
-def _fetch_from_html(session: requests.Session, timeout: int, pages: int = 3) -> Dict[date, float]:
-    """备用数据源：解析「更多净值」列表页 HTML 表格"""
-    row_re = re.compile(
-        r"<tr>\s*<td>\s*(\d{4}-\d{2}-\d{2})\s*</td>\s*"
-        r"<td>\s*([\d.]+)\s*</td>\s*<td>\s*([\d.]+)\s*</td>",
-        re.S,
-    )
+def _parse_api_payload(resp: requests.Response) -> dict:
+    resp.raise_for_status()
+    # 保留 utf-8-sig 兼容可能出现的 UTF-8 BOM
+    payload = json.loads(resp.content.decode("utf-8-sig"))
+    if payload.get("code") not in (200, 0, "200", "0", "1"):
+        raise ValueError(
+            f"接口返回异常 code={payload.get('code')} "
+            f"msg={payload.get('msg') or payload.get('errorMsg') or ''}"
+        )
+    return payload
+
+
+def _fetch_from_list_api(
+    session: requests.Session,
+    timeout: int,
+    min_date: Optional[date] = None,
+) -> Dict[date, float]:
+    """主数据源：官网分页净值列表 JSON 接口（无抽样，按 valDt 倒序）"""
     out: Dict[date, float] = {}
-    for page in range(1, pages + 1):
+    for page in range(1, NAV_MAX_PAGES + 1):
         resp = _get(
             session,
-            HISTORY_URL,
-            params={"page": page},
+            NAV_LIST_API,
+            params={"prodCd": FUND_CODE, "current": page, "size": NAV_PAGE_SIZE},
             timeout=timeout,
         )
-        resp.raise_for_status()
-        resp.encoding = "utf-8"
-        for day_raw, unit_raw, _accum_raw in row_re.findall(resp.text):
-            try:
-                day = date.fromisoformat(day_raw)
-                value = float(unit_raw)
-            except ValueError:
-                continue
-            if value <= 0:
-                continue
-            out.setdefault(day, value)
+        payload = _parse_api_payload(resp)
+        data = payload.get("data") or {}
+        rows = data.get("records") or []
+        if not rows:
+            break
+        oldest = _parse_nav_records(rows, out)
+        pages = int(data.get("pages") or 1)
+        # 默认只拉第 1 页（约 100 个估值日 ≈ 5 个月）；若指定了更早目标日则继续翻页
+        if min_date is None or (oldest is not None and oldest <= min_date) or page >= pages:
+            break
     if not out:
-        raise ValueError("HTML 列表页未解析到净值")
+        raise ValueError("净值列表 JSON 接口未返回有效净值")
     return out
 
 
-def fetch_nav_map(timeout: int = TIMEOUT_SECONDS) -> Tuple[Dict[date, float], str]:
-    """获取净值映射，主接口失败时自动降级到 HTML 列表页"""
+def _fetch_from_range_api(
+    session: requests.Session,
+    timeout: int,
+    min_date: Optional[date] = None,
+) -> Dict[date, float]:
+    """备用数据源：官网近 1 个月净值走势 JSON 接口（完整日净值；勿用 all/3m，会被抽样到 30 点）"""
+    _ = min_date
+    resp = _get(
+        session,
+        NAV_RANGE_API,
+        params={"prodCd": FUND_CODE, "type": "1m"},
+        timeout=timeout,
+    )
+    payload = _parse_api_payload(resp)
+    rows = payload.get("data") or []
+    out: Dict[date, float] = {}
+    _parse_nav_records(rows, out)
+    if not out:
+        raise ValueError("近 1 月净值走势 JSON 接口未返回有效净值")
+    return out
+
+
+def fetch_nav_map(
+    timeout: int = TIMEOUT_SECONDS,
+    min_date: Optional[date] = None,
+) -> Tuple[Dict[date, float], str]:
+    """获取净值映射，主接口失败时自动降级到近 1 月走势接口"""
     session = _build_session()
     errors: List[str] = []
     for label, fetcher in (
-        ("JSON 全量接口", _fetch_from_json),
-        ("历史净值列表页", _fetch_from_html),
+        ("JSON 净值列表接口", _fetch_from_list_api),
+        ("JSON 近1月走势接口", _fetch_from_range_api),
     ):
         try:
-            return fetcher(session, timeout), label
+            return fetcher(session, timeout, min_date=min_date), label
         except Exception as exc:  # noqa: BLE001 - 需降级到备用源
             errors.append(f"{label}: {exc}")
     raise RuntimeError("净值数据获取失败 → " + " | ".join(errors))
@@ -720,7 +750,9 @@ def main() -> int:
     print(f"[info] 运行日 {today.isoformat()}，目标周五 {target.isoformat()}")
 
     try:
-        nav_map, source_name = fetch_nav_map()
+        # 仅在需要回溯更早日期（如 --date 补发历史）时触发自动翻页
+        min_date = target - timedelta(days=14) if args.date else None
+        nav_map, source_name = fetch_nav_map(min_date=min_date)
     except Exception as exc:  # noqa: BLE001
         print(f"[error] 净值数据获取失败：{exc}")
         return 1

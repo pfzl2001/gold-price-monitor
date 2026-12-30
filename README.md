@@ -204,7 +204,7 @@ FUND_SHARES = 84838.37        # 现有的持有份额（份）
 
 邮件主题与正文首屏会直接显示「周五当日收益 ¥xx.xx」，红涨绿跌；明细区显示你配置的当前净值与由此算出的市值。
 
-**数据来源**：徽银理财官网 `lccs_income.php?fundCode=PNHY230387A&dateType=all` 全量净值 JSON（与 `lccs_display.php?id=17222` 页面同源）；接口异常时自动降级解析 `lccs_income_list.php` HTML 表格。接口返回的重复日期记录会自动去重。若本地环境缺少根证书导致 SSL 校验失败，脚本会自动降级重试一次，也可设置 `NAV_SKIP_SSL_VERIFY=1` 显式跳过校验。
+**数据来源**：徽银理财官网新版接口 `/eportalapply/portlet/product/prodYield/list?prodCd=PNHY230387A&current=N&size=100` 分页净值 JSON（与 `hsbankwm/lccs/cpjz/?cpcode=PNHY230387A&custType=03` 页面同源）；主接口异常时自动降级到 `/eportalapply/portlet/product/prodYield/range?prodCd=PNHY230387A&type=1m`（近 1 个月完整日净值；注意 `type=all`/`3m` 会抽样为 30 个点）。接口返回的重复日期记录会自动去重。若本地环境缺少根证书导致 SSL 校验失败，脚本会自动降级重试一次，也可设置 `NAV_SKIP_SSL_VERIFY=1` 显式跳过校验。
 
 **推送时机**（`.github/workflows/fund_nav_notify.yml`，cron 使用 UTC）：
 
@@ -264,7 +264,7 @@ GitHub Actions Cron / 手动触发
 周六 09/12/18 点 · 周日补发 · 周一兜底 (Cron)
         │
         ▼
-  fund_nav_notify.py ──▶ 官网全量净值 JSON（失败降级 HTML）
+  fund_nav_notify.py ──▶ 官网分页净值 JSON（失败降级近 1 月走势 JSON）
         │
         ├─ 目标周五净值未公布 ──▶ 跳过，等待下次触发补发
         │
@@ -279,7 +279,7 @@ GitHub Actions Cron / 手动触发
 ## 📡 数据来源
 
 本项目的金价数据来源于 **京东金融** 黄金价格公开接口。
-基金净值数据来源于 **徽银理财官网** 的产品净值披露接口（`lccs_income.php` / `lccs_income_list.php`）。
+基金净值数据来源于 **徽银理财官网** 新版产品净值披露接口（`/eportalapply/portlet/product/prodYield/list` / `/eportalapply/portlet/product/prodYield/range`）。
 
 > [!NOTE]
 > 本项目仅供学习和个人使用，金价数据的准确性和实时性取决于上游接口。投资有风险，策略分析结果仅供参考，不构成任何投资建议。
